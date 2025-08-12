@@ -1,0 +1,24 @@
+curl -X POST http://localhost:8083/connectors -H "Content-Type: application/json" -d '{
+  "name": "questdb-sink",
+  "config": {
+    "connector.class": "io.questdb.kafka.QuestDBSinkConnector",
+    "tasks.max": "1",
+    "topics": "test",
+    "host": "qdb_questdb",
+    "port": "9000",
+    "questdb.table.name": "test_data",
+    "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false"
+  }
+}'
+
+
+sudo docker exec -it qdb_kafka kafka-console-producer.sh --broker-list localhost:9092 --topic test
+
+
+{"id":1,"value":"hello"}
+{"id":2,"value":"helloo"}
+
+
+sudo docker exec -it qdb_kafka kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic test --from-beginning --timeout-ms 10000000

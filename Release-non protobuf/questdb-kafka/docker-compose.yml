@@ -1,0 +1,89 @@
+services:
+  zookeeper:
+    image: bitnami/zookeeper:latest
+    container_name: qdb_zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      - ALLOW_ANONYMOUS_LOGIN=yes
+    restart: unless-stopped
+
+  kafka:
+    image: bitnami/kafka:3.7.0
+    container_name: qdb_kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      - KAFKA_CFG_ZOOKEEPER_CONNECT=zookeeper:2181
+      #- KAFKA_CFG_LISTENERS=PLAINTEXT://0.0.0.0:9092
+      #- KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:9092
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+      - ALLOW_PLAINTEXT_LISTENER=yes
+    restart: unless-stopped
+
+  connect:
+    image: debezium/connect:2.1
+    container_name: qdb_connect
+    depends_on:
+      - kafka
+    ports:
+      - "8083:8083"
+    environment:
+      - BOOTSTRAP_SERVERS=kafka:9092
+      - GROUP_ID=connect-cluster
+      - CONFIG_STORAGE_TOPIC=connect-configs
+      - OFFSET_STORAGE_TOPIC=connect-offsets
+      - STATUS_STORAGE_TOPIC=connect-status
+      - KEY_CONVERTER=org.apache.kafka.connect.json.JsonConverter
+      - VALUE_CONVERTER=org.apache.kafka.connect.json.JsonConverter
+      - PLUGIN_PATH=/kafka/connect
+    volumes:
+      - ./plugins:/kafka/connect:ro
+    restart: unless-stopped
+
+  questdb:
+    image: questdb/questdb:latest
+    container_name: qdb_questdb
+    depends_on:
+      - connect
+    ports:
+      - "9000:9000"
+      - "8812:8812"
+    environment:
+      QDB_TELEMETRY_ENABLED: 'false'
+    restart: unless-stopped
+    
+  connector-init:
+    image: curlimages/curl:8.3.0
+    container_name: qdb_connector_init
+    depends_on:
+      - connect
+      - questdb
+      - kafka
+    command: >
+      sh -c "echo 'Waiting for Kafka Connect at http://connect:8083 ...';
+      until curl -sSf http://connect:8083/connectors >/dev/null 2>&1; do sleep 2; done;
+      echo 'Kafka Connect API is up — waiting for QuestDB plugin...';
+      until curl -s http://connect:8083/connector-plugins | grep -q 'io.questdb.kafka.QuestDBSinkConnector'; do sleep 2; done;
+      echo 'Plugin found — registering connector...';
+      curl -s -X POST http://connect:8083/connectors -H 'Content-Type: application/json' -d '{\"name\":\"questdb-sink\",\"config\":{\"connector.class\":\"io.questdb.kafka.QuestDBSinkConnector\",\"tasks.max\":\"1\",\"topics\":\"test\",\"host\":\"qdb_questdb\",\"port\":\"9000\",\"questdb.table.name\":\"test_data\",\"key.converter\":\"org.apache.kafka.connect.storage.StringConverter\",\"value.converter\":\"org.apache.kafka.connect.json.JsonConverter\",\"value.converter.schemas.enable\":\"false\"}}';
+      echo 'Connector registration finished';"
+    restart: "no"
+    
+  kafk-python-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kafka-python-app
+    container_name: qdb_kafk_python_app
+    depends_on:
+      connector-init:
+        condition: service_completed_successfully
+    environment:
+      - BOOTSTRAP_SERVERS=kafka:9092
+      - TOPIC=test
+    restart: "no"
+

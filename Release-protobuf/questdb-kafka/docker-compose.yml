@@ -1,0 +1,147 @@
+version: '3.8'
+
+services:
+  zookeeper:
+    image: bitnami/zookeeper@sha256:2982759ec21211d52514154a5c87d2bbe6725d94cfa864cdfea2f7040b7bd365
+    container_name: qdb_zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      - ALLOW_ANONYMOUS_LOGIN=yes
+    restart: unless-stopped
+
+  kafka:
+    image: bitnami/kafka:3.7.0
+    container_name: qdb_kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      - KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE=true
+      - KAFKA_CFG_ZOOKEEPER_CONNECT=zookeeper:2181
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://0.0.0.0:9092
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT
+      - ALLOW_PLAINTEXT_LISTENER=yes
+    restart: unless-stopped
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.5.2
+    container_name: qdb_schema_registry
+    depends_on:
+      - kafka
+    ports:
+      - "8081:8081"
+    environment:
+      - SCHEMA_REGISTRY_HOST_NAME=schema-registry
+      - SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS=kafka:9092
+      - SCHEMA_REGISTRY_LISTENERS=http://0.0.0.0:8081
+    restart: unless-stopped
+
+  #connect:
+  #  image: debezium/connect:2.1
+  #  container_name: qdb_connect
+  #  depends_on:
+  #    - kafka
+  #  ports:
+  #    - "8083:8083"
+  #  environment:
+  #    - BOOTSTRAP_SERVERS=kafka:9092
+  #    - GROUP_ID=connect-cluster
+  #    - CONFIG_STORAGE_TOPIC=connect-configs
+  #    - OFFSET_STORAGE_TOPIC=connect-offsets
+  #    - STATUS_STORAGE_TOPIC=connect-status
+  #    - VALUE_CONVERTER_SCHEMA_REGISTRY_URL=http://schema-registry:8081
+  #    - KEY_CONVERTER_SCHEMA_REGISTRY_URL=http://schema-registry:8081
+  #    - KEY_CONVERTER=io.confluent.connect.protobuf.ProtobufConverter  
+  #    - VALUE_CONVERTER=io.confluent.connect.protobuf.ProtobufConverter
+  #    - PLUGIN_PATH=/kafka/connect
+  #  volumes:
+  #    - ./plugins:/kafka/connect:ro
+  #  restart: unless-stopped
+ 
+  connect:
+    image: confluentinc/cp-kafka-connect:7.5.2
+    ports:
+      - "8083:8083"
+    environment:
+      - CONNECT_BOOTSTRAP_SERVERS=kafka:9092
+      - CONNECT_GROUP_ID=connect-cluster
+      - CONNECT_CONFIG_STORAGE_TOPIC=connect-configs
+      - CONNECT_OFFSET_STORAGE_TOPIC=connect-offsets
+      - CONNECT_STATUS_STORAGE_TOPIC=connect-status
+      - CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR=1
+      - CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR=1
+      - CONNECT_STATUS_STORAGE_REPLICATION_FACTOR=1
+      - CONNECT_REST_HOST_NAME=0.0.0.0
+      - CONNECT_REST_PORT=8083
+      - CONNECT_REST_ADVERTISED_HOST_NAME=connect
+      - CONNECT_REST_ADVERTISED_PORT=8083
+      - CONNECT_PLUGIN_PATH=/usr/share/java,/kafka/connect
+      - CONNECT_KEY_CONVERTER=org.apache.kafka.connect.storage.StringConverter
+      #- CONNECT_KEY_CONVERTER=io.confluent.connect.protobuf.StringConverter
+      - CONNECT_VALUE_CONVERTER=io.confluent.connect.protobuf.ProtobufConverter
+      - CONNECT_KEY_CONVERTER_SCHEMA_REGISTRY_URL=http://schema-registry:8081
+      - CONNECT_VALUE_CONVERTER_SCHEMA_REGISTRY_URL=http://schema-registry:8081
+      - CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE=false
+      - CONNECT_LOG4J_LOGGERS=org.apache.kafka.connect.runtime.WorkerSinkTask:DEBUG
+    volumes:
+      - ./plugins:/kafka/connect:ro
+
+
+  questdb:
+    image: questdb/questdb@sha256:b05e3dc89e2ffc9a896a34e2b53bc2b25c617c3d010fd3ebe5e579ae6c09accd
+    container_name: qdb_questdb
+    depends_on:
+      - connect
+    ports:
+      - "9000:9000"
+      - "9009:9009"
+    environment:
+      QDB_TELEMETRY_ENABLED: 'false'
+    restart: unless-stopped
+
+  connector-init:
+    image: curlimages/curl:8.3.0
+    container_name: qdb_connector_init
+    depends_on:
+      - connect
+      - questdb
+      - kafka
+    command:
+      - sh
+      - -c
+      - |
+        echo 'Waiting for Kafka Connect API...'
+        until curl -sSf http://connect:8083/connectors >/dev/null 2>&1; do sleep 2; done
+
+        echo 'Waiting for QuestDB plugin...'
+        until curl -s http://connect:8083/connector-plugins | grep -q 'io.questdb.kafka.QuestDBSinkConnector'; do sleep 2; done
+
+        echo 'Registering connector...'
+        curl -s -X POST http://connect:8083/connectors -H 'Content-Type: application/json' -d '{"name":"questdb-sink","config":{"connector.class":"io.questdb.kafka.QuestDBSinkConnector","tasks.max":"1","topics":"test","host":"qdb_questdb","port":"9009","questdb.table.name":"test","key.converter":"org.apache.kafka.connect.storage.StringConverter","value.converter":"io.confluent.connect.protobuf.ProtobufConverter","value.converter.schema.registry.url": "http://schema-registry:8081","value.converter.schemas.enable":"true","key.converter.schemas.enable": "false"}}'
+
+        echo ''
+        echo 'Waiting for connector tasks to become RUNNING...'
+        until [ "$(curl -s http://connect:8083/connectors/questdb-sink/status 2>/dev/null | grep -c '"state"[[:space:]]*:[[:space:]]*"RUNNING"')" -gt 0 ]; do
+          sleep 2
+        done
+
+        echo 'Connector tasks RUNNING'
+       
+        tail -f /dev/null
+    restart: "no"
+
+  kafka-python-app-proto:
+    image: kafka-python-app-proto
+    container_name: qdb_kafk_python_app
+    depends_on:
+      - connector-init
+      - schema-registry
+    environment:
+      - BOOTSTRAP_SERVERS=kafka:9092
+      - TOPIC=test
+    restart: "no"
+
+

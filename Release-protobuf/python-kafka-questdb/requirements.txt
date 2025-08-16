@@ -1,0 +1,4 @@
+kafka-python
+confluent-kafka[protobuf]>=2.0.0
+requests
+

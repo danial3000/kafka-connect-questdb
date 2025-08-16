@@ -1,0 +1,54 @@
+sudo docker pull questdb/questdb
+
+sudo docker pull apache/kafka
+
+sudo docker pull uthng/kafka-questdb-connector:0.9
+
+sudo docker network create kafka-net
+  
+sudo docker run -d --name questdb \
+--network kafka-net \
+-p 9000:9000 \
+-p 9009:9009 \
+questdb/questdb
+
+sudo docker run -d --name kafka \
+  --network kafka-net \
+  -p 9092:9092 \
+  -e KAFKA_PROCESS_ROLES=broker,controller \
+  -e KAFKA_NODE_ID=1 \
+  -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+  -e KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093 \
+  -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092 \
+  -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP='PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT' \
+  -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+  apache/kafka:latest
+
+<go to questdb_kafka_connector.txt>
+
+  
+  \\for second times
+  
+  sudo docker start -a <Container ID>
+  
+  \\for second times
+
+\\tests
+
+sudo docker exec -it kafka \
+  /opt/kafka/bin/kafka-topics.sh \
+  --create --topic test-topic --bootstrap-server localhost:9092 --partitions 1 --replication-factor 1
+
+sudo docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh   --bootstrap-server localhost:9092   --topic test-topic <<<'{"foo":"bar"}'
+
+sudo docker exec -it kafka \
+  /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 --topic test-topic --from-beginning
+
+\\tests
+
+\\python file docker 
+
+sudo docker build --network=host -t kafka-python-app .
+
+
